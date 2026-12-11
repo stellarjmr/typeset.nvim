@@ -33,14 +33,20 @@ With lazy.nvim:
 ```lua
 {
   "stellarjmr/typeset.nvim",
+  ft = { "markdown", "tex", "plaintex" },
   cmd = "Typeset",
   keys = {
-    { "<leader>tw", "<cmd>Typeset toggle<cr>", desc = "Typeset page view" },
+    { "<leader>tw", "<cmd>Typeset toggle<cr>", desc = "Typeset page view (this buffer)" },
     { "<leader>tm", "<cmd>Typeset mode<cr>", desc = "Typeset: full / hybrid" },
   },
   opts = { keys = false },
 }
 ```
+
+A Markdown or LaTeX file opens as a page by default. `<leader>tw` turns the
+page off (or on again) for the buffer, and a buffer turned off by hand stays
+off. Set `auto = false` to open files as source and show the page only on
+request.
 
 Try it on `demo/demo.md` or `demo/demo.tex`.
 
@@ -49,6 +55,7 @@ Try it on `demo/demo.md` or `demo/demo.tex`.
 | Command | Effect |
 |:--|:--|
 | `:Typeset` / `:Typeset on` / `:Typeset off` | toggle, turn on, turn off the page view for the buffer |
+| `:Typeset auto` | turn automatic page view on / off for this session |
 | `:Typeset mode` (`full`, `hybrid`) | every block typeset, or plain prose left as terminal text |
 | `:Typeset errors` | why a block stayed as source |
 
@@ -68,6 +75,8 @@ While a formula, table or figure is open, its typeset result is shown under the 
 
 ```lua
 require("typeset").setup({
+  auto = true,            -- open Markdown / LaTeX files as a page
+  auto_max_lines = 10000, -- longer files are not opened as a page on their own
   mode = "full",          -- "full" | "hybrid"
   reveal = "insert",      -- "insert": source only while typing; "cursor": when the cursor rests on a block
   width = nil,            -- nil: fill the window; or the widest page in cells
@@ -89,6 +98,8 @@ require("typeset").setup({
   PDF: no equation numbers, `\ref` and `\cite` show as `[key]`, and
   environments pandoc does not know may be incomplete. `\newcommand` macros
   and `\graphicspath` are honoured.
+- Automatic page view only applies to real files in a supported terminal, not
+  to hover windows, pickers, diffs, or sessions over SSH.
 - Code blocks, HTML and front matter stay as terminal text.
 - Figures in formats Typst cannot read (eps, tiff) show a note instead.
 - Normal-mode commands other than the ones above act on the unseen first

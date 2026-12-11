@@ -12,6 +12,8 @@ local ns = vim.api.nvim_create_namespace("typeset")
 local ns_track = vim.api.nvim_create_namespace("typeset.track")
 
 M.config = {
+  auto = true, -- show the page as soon as a Markdown / LaTeX file is opened
+  auto_max_lines = 10000, -- longer files are not opened as a page on their own
   mode = "full", -- "full": every block is typeset; "hybrid": plain prose stays terminal text
   width = nil, -- nil: the page fills the window; or the widest page in cells
   reveal = "insert", -- "insert": source shows only while typing; "cursor": whenever the cursor rests on a block
@@ -608,7 +610,8 @@ local function latex_paths(buf, lines, name, bufdir)
 end
 
 ---@param S typeset.State
-local function refresh(S)
+local refresh
+function refresh(S)
   if state[S.buf] ~= S or not vim.api.nvim_buf_is_valid(S.buf) then
     return
   end
@@ -618,6 +621,14 @@ local function refresh(S)
   end
   if vim.fn.bufwinid(S.buf) == -1 then
     return
+  end
+  if not render.is_prepared() then
+    -- first use: look up the fonts in the background, then come back
+    S.running = true
+    return render.prepare(M.config, function()
+      S.running = false
+      refresh(S)
+    end)
   end
   local buf = S.buf
   local tick = vim.api.nvim_buf_get_changedtick(buf)
@@ -733,6 +744,7 @@ function M.enable(buf)
     group = vim.api.nvim_create_augroup("typeset." .. buf, { clear = true }),
   }
   state[buf] = S
+  vim.b[buf].typeset_off = nil
   others(buf, false)
 
   local function au(events, fn, opts)
@@ -833,6 +845,7 @@ function M.disable(buf)
   if not vim.api.nvim_buf_is_valid(buf) then
     return
   end
+  vim.b[buf].typeset_off = true -- turned off by hand: do not open it as a page again on its own
   vim.api.nvim_buf_clear_namespace(buf, ns, 0, -1)
   vim.api.nvim_buf_clear_namespace(buf, ns_track, 0, -1)
   for _, key in ipairs({ "j", "k", "<Down>", "<Up>", "dd", "yy", "o", "O", "p", "P", M.config.open_key or "" }) do
@@ -855,6 +868,55 @@ function M.toggle(buf)
   else
     M.enable(buf)
   end
+end
+
+--- Should this buffer be opened as a page without being asked?
+---@param buf integer
+---@return boolean
+local function wants_page(buf)
+  if not M.config.auto or state[buf] or not vim.api.nvim_buf_is_valid(buf) then
+    return false
+  end
+  -- only real files: not hover windows, pickers, previews or scratch buffers
+  if not M.config.filetypes[vim.bo[buf].filetype] or vim.bo[buf].buftype ~= "" then
+    return false
+  end
+  if vim.b[buf].typeset_off or vim.api.nvim_buf_get_name(buf) == "" then
+    return false
+  end
+  if vim.api.nvim_buf_line_count(buf) > M.config.auto_max_lines or not term.supported() then
+    return false
+  end
+  if vim.fn.executable(M.config.pandoc) ~= 1 or vim.fn.executable(M.config.typst) ~= 1 then
+    return false
+  end
+  local win = vim.fn.bufwinid(buf)
+  return win ~= -1 and vim.api.nvim_win_get_config(win).relative == "" and not vim.wo[win].diff
+end
+
+---@param buf integer
+local function auto_enable(buf)
+  -- after the other FileType handlers, so their renderers can be switched off
+  vim.schedule(function()
+    if wants_page(buf) then
+      M.enable(buf)
+    end
+  end)
+end
+
+--- Turn automatic page view on or off for this session.
+---@param on? boolean
+function M.auto(on)
+  if on == nil then
+    on = not M.config.auto
+  end
+  M.config.auto = on
+  if on then
+    for _, win in ipairs(vim.api.nvim_list_wins()) do
+      auto_enable(vim.api.nvim_win_get_buf(win))
+    end
+  end
+  vim.notify("typeset: automatic page view " .. (on and "on" or "off"))
 end
 
 --- Switch between a fully typeset page and typeset-only-what-text-cannot-show.
@@ -901,6 +963,16 @@ function M.setup(opts)
     vim.keymap.set("n", keys.mode, function()
       M.mode()
     end, { desc = "Typeset: full / hybrid" })
+  end
+  local group = vim.api.nvim_create_augroup("typeset.auto", { clear = true })
+  vim.api.nvim_create_autocmd({ "FileType", "BufWinEnter" }, {
+    group = group,
+    callback = function(ev)
+      auto_enable(ev.buf)
+    end,
+  })
+  for _, win in ipairs(vim.api.nvim_list_wins()) do
+    auto_enable(vim.api.nvim_win_get_buf(win))
   end
   vim.defer_fn(function()
     render.prune(14)

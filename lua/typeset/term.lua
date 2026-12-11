@@ -38,6 +38,22 @@ local function gfx(keys, payload)
   write("\027_Gq=2," .. keys .. (payload and (";" .. payload) or "") .. "\027\\")
 end
 
+--- Can this terminal show the page? It needs the kitty graphics protocol with
+--- Unicode placeholders, and images are passed by file path, so not over SSH.
+---@return boolean
+function M.supported()
+  local env = vim.env
+  if #vim.api.nvim_list_uis() == 0 or env.SSH_CONNECTION or env.SSH_CLIENT then
+    return false
+  end
+  local name = (env.TERM or ""):lower()
+  return env.TERM_PROGRAM == "ghostty"
+    or env.GHOSTTY_RESOURCES_DIR ~= nil
+    or env.KITTY_WINDOW_ID ~= nil
+    or name:find("kitty", 1, true) ~= nil
+    or name:find("ghostty", 1, true) ~= nil
+end
+
 local cell ---@type {w: number, h: number, detected: boolean}?
 local exact ---@type {w: number, h: number, detected: boolean}? the terminal's own answer
 

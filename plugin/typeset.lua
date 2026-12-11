@@ -16,15 +16,17 @@ vim.api.nvim_create_user_command("Typeset", function(cmd)
     ts.mode(arg)
   elseif arg == "mode" then
     ts.mode()
+  elseif arg == "auto" then
+    ts.auto()
   elseif arg == "errors" then
     ts.errors()
   else
-    vim.notify("Typeset: on | off | toggle | mode | full | hybrid | errors", vim.log.levels.WARN)
+    vim.notify("Typeset: on | off | toggle | auto | mode | full | hybrid | errors", vim.log.levels.WARN)
   end
 end, {
   nargs = "?",
   complete = function()
-    return { "on", "off", "toggle", "mode", "full", "hybrid", "errors" }
+    return { "on", "off", "toggle", "auto", "mode", "full", "hybrid", "errors" }
   end,
   desc = "Edit Markdown / LaTeX on a typeset page",
 })

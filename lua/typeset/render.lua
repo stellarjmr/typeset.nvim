@@ -104,22 +104,10 @@ local term_font ---@type {families: string[], size?: number, weight?: integer}|f
 local known ---@type table<string, string>? lower-case family name -> the name typst knows
 local advances = {} ---@type table<string, number>
 
---- Font families, size (pt) and weight of the terminal, read from Ghostty.
----@param cfg table
-local function terminal_font(cfg)
-  if term_font ~= nil then
-    return term_font or nil
-  end
-  term_font = false
-  if vim.env.TERM_PROGRAM ~= "ghostty" or vim.fn.executable(cfg.ghostty) ~= 1 then
-    return nil
-  end
-  local res = vim.system({ cfg.ghostty, "+show-config" }, { text = true }):wait(3000)
-  if res.code ~= 0 then
-    return nil
-  end
+---@param stdout string output of `ghostty +show-config`
+local function parse_ghostty(stdout)
   local out = { families = {} }
-  for line in (res.stdout or ""):gmatch("[^\n]+") do
+  for line in stdout:gmatch("[^\n]+") do
     local key, value = line:match("^([%w-]+)%s*=%s*(.-)%s*$")
     if key == "font-family" then
       if value == "" then
@@ -133,10 +121,34 @@ local function terminal_font(cfg)
       out.weight = weights[value:lower():gsub("[%s-]", "")]
     end
   end
-  if #out.families > 0 then
-    term_font = out
+  return #out.families > 0 and out or false
+end
+
+---@param cfg table
+local function uses_ghostty(cfg)
+  return vim.env.TERM_PROGRAM == "ghostty" and vim.fn.executable(cfg.ghostty) == 1
+end
+
+--- Font families, size (pt) and weight of the terminal, read from Ghostty.
+---@param cfg table
+local function terminal_font(cfg)
+  if term_font == nil then
+    term_font = false
+    if uses_ghostty(cfg) then
+      local res = vim.system({ cfg.ghostty, "+show-config" }, { text = true }):wait(3000)
+      term_font = res.code == 0 and parse_ghostty(res.stdout or "") or false
+    end
   end
   return term_font or nil
+end
+
+---@param stdout string output of `typst fonts`
+local function parse_fonts(stdout)
+  local out = {}
+  for name in stdout:gmatch("[^\n]+") do
+    out[name:lower()] = name
+  end
+  return out
 end
 
 --- Keep the families typst can find. Typst may know a family by a shorter
@@ -146,11 +158,8 @@ end
 ---@return string[]
 local function resolve(list, cfg)
   if not known then
-    known = {}
     local res = vim.system({ cfg.typst, "fonts" }, { text = true }):wait(5000)
-    for name in ((res.code == 0 and res.stdout) or ""):gmatch("[^\n]+") do
-      known[name:lower()] = name
-    end
+    known = parse_fonts((res.code == 0 and res.stdout) or "")
   end
   local out, seen = {}, {}
   for _, family in ipairs(list) do
@@ -167,32 +176,131 @@ local function resolve(list, cfg)
   return out
 end
 
---- Advance width of one character of the first font, as a fraction of an em.
+--- The body font: the terminal's, unless the user names another.
+---@param cfg table
+---@return string typst array of families
+local function body_font(cfg)
+  local tf = terminal_font(cfg)
+  local families = resolve(cfg.font or (tf and tf.families) or cfg.mono_font, cfg)
+  for _, extra in ipairs(resolve(cfg.fallback_font, cfg)) do
+    if not vim.tbl_contains(families, extra) then
+      families[#families + 1] = extra
+    end
+  end
+  return fonts(families)
+end
+
 ---@param list string typst array of families
 ---@param cfg table
----@return number
-local function advance(list, cfg)
-  if advances[list] then
-    return advances[list]
-  end
+---@return string[][] commands that print the advance width of a character at 100pt
+local function advance_commands(list, cfg)
   local file = cache .. "/advance.typ"
   vim.fn.mkdir(cache, "p")
   local f = assert(io.open(file, "w"))
   f:write(("#context [#metadata(measure(text(font: %s, size: 100pt)[M]).width.pt()) <adv>]\n"):format(list))
   f:close()
-  local value
-  for _, cmd in ipairs({
+  return {
     { cfg.typst, "eval", "query(<adv>).first().value", "--in", file },
-    { cfg.typst, "query", file, "<adv>", "--field", "value", "--one" },
-  }) do
-    local res = vim.system(cmd, { text = true }):wait(5000)
-    value = res.code == 0 and tonumber(vim.trim(res.stdout or "")) or nil
-    if value then
-      break
+    { cfg.typst, "query", file, "<adv>", "--field", "value", "--one" }, -- typst before 0.15
+  }
+end
+
+---@param res vim.SystemCompleted
+---@return number? fraction of an em
+local function parse_advance(res)
+  local value = res.code == 0 and tonumber(vim.trim(res.stdout or "")) or nil
+  return (value and value > 20 and value < 120) and value / 100 or nil
+end
+
+--- Advance width of one character of the first font, as a fraction of an em.
+---@param list string typst array of families
+---@param cfg table
+---@return number
+local function advance(list, cfg)
+  if not advances[list] then
+    for _, cmd in ipairs(advance_commands(list, cfg)) do
+      advances[list] = parse_advance(vim.system(cmd, { text = true }):wait(5000))
+      if advances[list] then
+        break
+      end
+    end
+    advances[list] = advances[list] or 0.6
+  end
+  return advances[list]
+end
+
+local prepared, waiting = false, nil ---@type boolean, fun()[]?
+
+---@return boolean
+function M.is_prepared()
+  return prepared
+end
+
+--- Look up the terminal font, typst's fonts and the font's width without
+--- blocking the editor; `style` then finds them ready.
+---@param cfg table
+---@param cb fun()
+function M.prepare(cfg, cb)
+  if prepared then
+    return cb()
+  end
+  if waiting then
+    waiting[#waiting + 1] = cb
+    return
+  end
+  waiting = { cb }
+  local function finish()
+    prepared = true
+    local list = waiting or {}
+    waiting = nil
+    for _, fn in ipairs(list) do
+      fn()
     end
   end
-  advances[list] = (value and value > 20 and value < 120) and value / 100 or 0.6
-  return advances[list]
+  local pending = 2
+  local function step()
+    pending = pending - 1
+    if pending > 0 then
+      return
+    end
+    local list = body_font(cfg)
+    if advances[list] or cfg.font_size then
+      return finish()
+    end
+    local cmds = advance_commands(list, cfg)
+    local function try(i)
+      if not cmds[i] then
+        advances[list] = 0.6
+        return finish()
+      end
+      vim.system(cmds[i], { text = true }, vim.schedule_wrap(function(res)
+        advances[list] = parse_advance(res)
+        if advances[list] then
+          finish()
+        else
+          try(i + 1)
+        end
+      end))
+    end
+    try(1)
+  end
+  if term_font ~= nil or not uses_ghostty(cfg) then
+    term_font = term_font or false
+    step()
+  else
+    vim.system({ cfg.ghostty, "+show-config" }, { text = true }, vim.schedule_wrap(function(res)
+      term_font = res.code == 0 and parse_ghostty(res.stdout or "") or false
+      step()
+    end))
+  end
+  if known then
+    step()
+  else
+    vim.system({ cfg.typst, "fonts" }, { text = true }, vim.schedule_wrap(function(res)
+      known = parse_fonts((res.code == 0 and res.stdout) or "")
+      step()
+    end))
+  end
 end
 
 ---@param color string "#rrggbb"
@@ -219,15 +327,8 @@ function M.style(cfg, cols)
     return fg({ "@markup.heading." .. n .. ".markdown", "@markup.heading." .. n, "markdownH" .. n, "Title" }, normal)
   end
 
-  -- the terminal's font, unless the user names another
   local tf = terminal_font(cfg)
-  local families = resolve(cfg.font or (tf and tf.families) or cfg.mono_font, cfg)
-  for _, extra in ipairs(resolve(cfg.fallback_font, cfg)) do
-    if not vim.tbl_contains(families, extra) then
-      families[#families + 1] = extra
-    end
-  end
-  local body = fonts(families)
+  local body = body_font(cfg)
   -- the terminal's size: the one at which a character is one cell wide
   local size = cfg.font_size
   if not size then
