@@ -106,6 +106,7 @@ function M.latex(_, lines, mode)
     local code = src:gsub("%%[^\n]*", "")
     if code:find("%S") then
       local heading = tex_heading[code:match("^%s*\\(%a+)%*?%s*[%[{]") or ""] == true
+      heading = heading or code:find("\\maketitle", 1, true) ~= nil
       local rich = code:find("%$") ~= nil
         or code:find("\\%[") ~= nil
         or code:find("\\%(") ~= nil

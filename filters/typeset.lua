@@ -120,6 +120,76 @@ function Para(para)
   end
 end
 
+-- pandoc moves a LaTeX abstract and the title data into the document's
+-- metadata, which would leave those blocks untypeset. The plugin renames the
+-- abstract environment and \maketitle before pandoc reads them (see
+-- render.lua), so they arrive here as Divs and can be put on the page.
+function Div(div)
+  if div.classes:includes("typesetabstract") then
+    local cjk = pandoc.utils.stringify(div):find("[\228-\233][\128-\191][\128-\191]")
+    local out = {
+      pandoc.RawBlock("typst", ("#align(center)[#strong[%s]]"):format(cjk and "摘要" or "Abstract")),
+      pandoc.RawBlock("typst", "#pad(x: 5%)["),
+    }
+    for _, block in ipairs(div.content) do
+      out[#out + 1] = block
+    end
+    out[#out + 1] = pandoc.RawBlock("typst", "]")
+    return out
+  end
+end
+
+local function inlines(value)
+  local kind = pandoc.utils.type(value)
+  if kind == "Inlines" then
+    return value
+  elseif kind == "Blocks" then
+    return pandoc.utils.blocks_to_inlines(value)
+  elseif value ~= nil then
+    return pandoc.Inlines({ pandoc.Str(pandoc.utils.stringify(value)) })
+  end
+end
+
+function Pandoc(doc)
+  local function title_block()
+    local out = {}
+    local title = inlines(doc.meta.title)
+    if title and #title > 0 then
+      out[#out + 1] = pandoc.RawBlock("typst", "#align(center)[")
+      out[#out + 1] = pandoc.Header(1, title)
+    end
+    local authors = doc.meta.author
+    if authors ~= nil then
+      local names = pandoc.Inlines({})
+      local list = pandoc.utils.type(authors) == "List" and authors or { authors }
+      for i, author in ipairs(list) do
+        if i > 1 then
+          names:extend({ pandoc.Str(","), pandoc.Space() })
+        end
+        names:extend(inlines(author) or {})
+      end
+      if #names > 0 then
+        if #out == 0 then
+          out[#out + 1] = pandoc.RawBlock("typst", "#align(center)[")
+        end
+        out[#out + 1] = pandoc.Plain(names)
+      end
+    end
+    if #out > 0 then
+      out[#out + 1] = pandoc.RawBlock("typst", "]")
+    end
+    return out
+  end
+  doc.blocks = doc.blocks:walk({
+    Div = function(div)
+      if div.classes:includes("typesetmaketitle") then
+        return title_block()
+      end
+    end,
+  })
+  return doc
+end
+
 function Link(el)
   if el.target:sub(1, 1) == "#" then
     return el.content

@@ -446,9 +446,29 @@ end
 
 --- Insert a separator paragraph after every block, so that one pandoc run
 --- converts the whole document and the output can be cut back into blocks.
+--- pandoc swallows a LaTeX abstract and \maketitle into metadata. Rename
+--- them (in the copy pandoc reads, never in the buffer) so they stay in the
+--- body; the filter turns them into page content.
+---@param line string
+local function keep_in_body(line)
+  if not line:find("abstract", 1, true) and not line:find("maketitle", 1, true) then
+    return line
+  end
+  return (
+    line
+      :gsub("\\begin%s*{abstract}", "\\begin{typesetabstract}")
+      :gsub("\\end%s*{abstract}", "\\end{typesetabstract}")
+      :gsub("\\maketitle%f[%A]", "\\begin{typesetmaketitle}\\end{typesetmaketitle}")
+  )
+end
+
 ---@param lines string[]
 ---@param blocks typeset.Block[]
-local function with_separators(lines, blocks)
+---@param latex? boolean
+local function with_separators(lines, blocks, latex)
+  if latex then
+    lines = vim.tbl_map(keep_in_body, lines)
+  end
   local out, at = {}, 0
   for _, b in ipairs(blocks) do
     for i = at, b.e do
@@ -500,7 +520,7 @@ function M.run(job, cb)
   vim.system(
     { cfg.pandoc, "-f", job.format, "-t", "typst", "--wrap=none", "--lua-filter", filter },
     {
-      stdin = with_separators(job.lines, job.blocks),
+      stdin = with_separators(job.lines, job.blocks, job.format:match("^latex") ~= nil),
       text = true,
       env = {
         TYPESET_DIR = job.dir,

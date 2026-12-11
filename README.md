@@ -102,7 +102,8 @@ require("typeset").setup({
 - LaTeX goes through pandoc, so the view is an approximation of the compiled
   PDF: no equation numbers, `\ref` and `\cite` show as `[key]`, and
   environments pandoc does not know may be incomplete. `\newcommand` macros
-  and `\graphicspath` are honoured.
+  and `\graphicspath` are honoured, and the abstract and `\maketitle` (title
+  and authors) are typeset.
 - Automatic page view only applies to real files in a supported terminal, not
   to hover windows, pickers, diffs, or sessions over SSH.
 - Running inside tmux is untested.
