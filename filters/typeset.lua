@@ -87,6 +87,39 @@ function Image(el)
   return el
 end
 
+-- A figure that stands on its own gets one fixed share of the page width,
+-- whatever size its source asks for, so all figures look alike. A figure with
+-- several images (subfigures) keeps its own relative widths.
+local figure_width = tonumber(os.getenv("TYPESET_IMAGE_WIDTH") or "")
+
+local function resize(img)
+  img.attributes.width = ("%g%%"):format(figure_width)
+  img.attributes.height = nil
+  return img
+end
+
+function Figure(fig)
+  if not figure_width then
+    return nil
+  end
+  local count = 0
+  fig:walk({
+    Image = function()
+      count = count + 1
+    end,
+  })
+  if count == 1 then
+    return fig:walk({ Image = resize })
+  end
+end
+
+function Para(para)
+  if figure_width and #para.content == 1 and para.content[1].t == "Image" then
+    para.content[1] = resize(para.content[1])
+    return { pandoc.RawBlock("typst", "#align(center)["), para, pandoc.RawBlock("typst", "]") }
+  end
+end
+
 function Link(el)
   if el.target:sub(1, 1) == "#" then
     return el.content

@@ -29,7 +29,8 @@ M.config = {
   fallback_font = { "PingFang SC" }, -- for characters the font lacks
   math_font = { "New Computer Modern Math" },
   justify = true, -- both edges of a paragraph are straight, as in a word processor
-  image_max_rows = 18,
+  image_width = 0.6, -- share of the page width a figure takes (0..1); nil: the size its source asks for
+  image_max_rows = nil, -- nil: no limit; or the tallest a figure may be, in rows (it then gets narrower)
   image_memory = 128, -- MB of decoded images kept in the terminal; pages far from the window are dropped first
   cell = nil, -- { w = , h = } in pixels, when it cannot be detected
   preamble = nil, -- extra typst, appended to the built-in style

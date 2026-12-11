@@ -72,10 +72,7 @@ local template = [=[
 #show table: it => box(stroke: (bottom: 0.09em + FG), it)
 #set figure(numbering: none, gap: 0.5em)
 #show figure.caption: set text(size: 0.9em, fill: DIM)
-#show image: it => context {
-  let m = measure(it)
-  if m.height > ${imgrows} * CH { box(height: ${imgrows} * CH, it) } else { it }
-}
+${imgcap}
 #show quote.where(block: true): it => block(stroke: (left: 0.18em + DIM), inset: (left: 0.9em, y: 0.25em), text(fill: rgb("${quote}"), it.body))
 #set list(indent: 0.3em, body-indent: 0.6em)
 #set enum(indent: 0.3em, body-indent: 0.6em)
@@ -372,7 +369,12 @@ function M.style(cfg, cols)
     leading = ("%.2f"):format(leading),
     spacing = ("%.2f"):format(leading + ch),
     justify = cfg.justify and "true" or "false",
-    imgrows = cfg.image_max_rows,
+    imgcap = cfg.image_max_rows
+        and ([[#show image: it => context {
+  let m = measure(it)
+  if m.height > %d * CH { box(height: %d * CH, it) } else { it }
+}]]):format(cfg.image_max_rows, cfg.image_max_rows)
+      or "",
   }
   local preamble = template:gsub("%${(%w+)}", function(k)
     return tostring(vars[k])
@@ -500,6 +502,7 @@ function M.run(job, cb)
         TYPESET_DIR = job.dir,
         TYPESET_BUFDIR = job.bufdir or job.dir,
         TYPESET_GRAPHICSPATH = table.concat(job.graphicspath or {}, "\n"),
+        TYPESET_IMAGE_WIDTH = cfg.image_width and ("%g"):format(math.max(0.05, math.min(cfg.image_width, 1)) * 100) or "",
       },
     },
     vim.schedule_wrap(function(res)

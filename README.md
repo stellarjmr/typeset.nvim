@@ -86,7 +86,8 @@ require("typeset").setup({
   weight = nil,           -- nil: the terminal's weight; or 100..900
   fallback_font = { "PingFang SC" },
   math_font = { "New Computer Modern Math" },
-  image_max_rows = 18,
+  image_width = 0.6,      -- share of the page width a figure takes; nil: the size its source asks for
+  image_max_rows = nil,   -- or the tallest a figure may be, in rows
   image_memory = 128,     -- MB of images kept in the terminal
   preamble = nil,         -- extra Typst appended to the built-in style
 })
