@@ -75,6 +75,30 @@ In the page view, in normal mode:
 
 While a formula, table or figure is open, its typeset result is shown under the source.
 
+### Typing in a paragraph
+
+A paragraph opened for typing keeps the look of the page: its source runs
+across the whole width with both edges straight, instead of falling back to
+the narrow, ragged lines of a hard-wrapped file.
+
+Neovim cannot widen hard-wrapped lines by decoration alone, so while the
+paragraph is open its lines are joined in the buffer, and when it closes every
+line break is put back where it was:
+
+- lines you did not touch come back byte for byte, and a visit without edits
+  leaves the buffer unmodified;
+- a line that grew well past the paragraph's own width is wrapped;
+- the whole visit is one undo step, and a save always writes the split lines.
+
+Only plain prose is joined. A paragraph with a LaTeX comment, `\\`, an
+environment or display math, and Markdown hard breaks, lists and tables are
+left exactly as they are. Set `reflow = false` to turn this off.
+
+Format-on-save is switched off for a buffer while its page is shown
+(`b:autoformat` for LazyVim, `b:disable_autoformat` for the usual conform.nvim
+setup), because a formatter would re-wrap the source the view lays out itself.
+Set `disable_autoformat = false` to keep it.
+
 ## Configure
 
 ```lua
@@ -83,6 +107,8 @@ require("typeset").setup({
   auto_max_lines = 10000, -- longer files are not opened as a page on their own
   mode = "full",          -- "full" | "hybrid"
   reveal = "insert",      -- "insert": source only while typing; "cursor": when the cursor rests on a block
+  reflow = true,          -- typing in a paragraph: source across the page width, justified
+  disable_autoformat = true, -- no format-on-save while the page is shown
   width = nil,            -- nil: fill the window; or the widest page in cells
   justify = true,
   font = nil,             -- nil: the terminal's font (read from Ghostty); or { "Family", ... }

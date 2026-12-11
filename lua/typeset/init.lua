@@ -6,6 +6,7 @@
 local term = require("typeset.term")
 local render = require("typeset.render")
 local blocks = require("typeset.blocks")
+local flow = require("typeset.flow")
 
 local M = {}
 local ns = vim.api.nvim_create_namespace("typeset")
@@ -19,6 +20,8 @@ M.config = {
   reveal = "insert", -- "insert": source shows only while typing; "cursor": whenever the cursor rests on a block
   reveal_delay = 180, -- with reveal = "cursor": ms before the source opens (0 = at once)
   debounce = 250, -- ms after the last edit before the page is typeset again
+  disable_autoformat = true, -- no format-on-save while the page view is on (a formatter would re-wrap the source the view lays out itself)
+  reflow = true, -- while typing in a paragraph, show its source across the page width, justified (its lines are joined in the buffer meanwhile and put back afterwards)
   preview = true, -- show the typeset result under a formula, table or figure while editing it
   font = nil, -- nil: the terminal's own font (read from Ghostty); or a list of families
   font_size = nil, -- nil: the terminal's own size; or pixels
@@ -63,6 +66,10 @@ M.config = {
 ---@field touched? boolean the user moved or typed since the page view was turned on
 ---@field pin? boolean the revealed block was opened by hand and stays open until the cursor leaves it
 ---@field current? typeset.Block the typeset block the cursor is on
+---@field flow? typeset.Flow the paragraph whose lines are joined for typing
+---@field writing? integer when a save of the buffer started (ms), until it is written
+---@field formatting? table the buffer's format-on-save switches before the page view turned them off
+---@field ghosts? {lo: integer, hi: integer}[] undo states that hold a joined paragraph nobody is watching
 local state = {} ---@type table<integer, typeset.State>
 M._state = state -- for tests and debugging
 
@@ -96,6 +103,29 @@ local function block_at(S, line, hidden)
       end
     end
   end
+end
+
+--- Set the lines a block covers, after they were rewritten.
+---@param S typeset.State
+---@param b typeset.Block
+---@param s integer
+---@param e integer
+local function set_range(S, b, s, e)
+  local last = vim.api.nvim_buf_get_lines(S.buf, e, e + 1, false)[1] or ""
+  b.track = vim.api.nvim_buf_set_extmark(S.buf, ns_track, s, 0, {
+    id = b.track,
+    end_row = e,
+    end_col = #last,
+    end_right_gravity = true,
+  })
+end
+
+---@return boolean
+local function typing()
+  local mode = vim.api.nvim_get_mode().mode
+  local first = mode:sub(1, 1)
+  -- "ni…" is a single normal-mode command given from insert mode (<C-o>)
+  return first == "i" or first == "R" or mode:sub(1, 2) == "ni"
 end
 
 -- decorations -----------------------------------------------------------
@@ -239,10 +269,46 @@ local function preview(S, b)
   b.preview = vim.api.nvim_buf_set_extmark(S.buf, ns, e, 0, { virt_lines = virt, undo_restore = false })
 end
 
+--- Join the lines of the paragraph being typed in, so that its source runs
+--- across the page like the typeset text does.
+---@param S typeset.State
+---@param b typeset.Block
+local function open_flow(S, b)
+  if not M.config.reflow or S.flow or S.pin or not typing() then
+    return
+  end
+  -- A save is in progress: other save handlers may let events run before the
+  -- file is written, and the paragraph must not be joined again until it is.
+  if S.writing and vim.uv.now() - S.writing < 3000 then
+    return
+  end
+  local s, e = range(S, b)
+  if s and flow.open(S, b, s, e) then
+    set_range(S, b, s, s)
+  end
+end
+
+--- Put the line breaks of the open paragraph back.
+---@param S typeset.State
+---@return typeset.Block? owner the block whose lines were restored
+local function close_flow(S)
+  if not S.flow then
+    return
+  end
+  S.flow_timer:stop()
+  local owner = block_at(S, S.flow.row)
+  local s, e = flow.close(S)
+  if s and owner then
+    set_range(S, owner, s, e)
+    return owner
+  end
+end
+
 ---@param S typeset.State
 ---@param b typeset.Block
 local function reveal(S, b)
   S.reveal_timer:stop()
+  close_flow(S)
   if S.revealed and S.revealed ~= b then
     clear(S, S.revealed)
   end
@@ -251,16 +317,44 @@ local function reveal(S, b)
     S.current = nil
   end
   S.revealed = b
+  open_flow(S, b)
   preview(S, b)
 end
 
 ---@param S typeset.State
-local function hide(S)
+---@param force? boolean do not wait for the page of the edited text
+local hide
+function hide(S, force)
   local b = S.revealed
-  S.revealed = nil
   if not b then
     return
   end
+  if S.flow then
+    local current = b.img ~= nil and S.tick == vim.api.nvim_buf_get_changedtick(S.buf)
+    if not current and not force then
+      -- The page for the edited text is being typeset. Keep the wide source
+      -- on screen until it arrives (apply closes the paragraph then), so the
+      -- narrow source never shows in between.
+      if not S.flow_timer:is_active() then
+        S.flow_timer:start(
+          1500,
+          0,
+          vim.schedule_wrap(function()
+            if state[S.buf] == S and S.flow and not typing() then
+              hide(S, true)
+            end
+          end)
+        )
+      end
+      return
+    end
+    -- line breaks do not change what is typeset, so the image stays right
+    close_flow(S)
+    if current then
+      S.tick = vim.api.nvim_buf_get_changedtick(S.buf)
+    end
+  end
+  S.revealed = nil
   clear(S, b)
   -- Only when nothing was edited is the image still right; otherwise the
   -- pending refresh puts the new one in place.
@@ -302,12 +396,6 @@ local function set_current(S, b)
   end
 end
 
----@return boolean
-local function typing()
-  local mode = vim.api.nvim_get_mode().mode:sub(1, 1)
-  return mode == "i" or mode == "R"
-end
-
 ---@param S typeset.State
 local function on_cursor(S)
   local line = cursor_line(S)
@@ -319,12 +407,19 @@ local function on_cursor(S)
     local s, e = range(S, S.revealed)
     local inside = s ~= nil and line >= s and line <= e
     if inside and (by_cursor or S.pin or typing()) then
+      if typing() then
+        S.flow_timer:stop()
+        open_flow(S, S.revealed) -- again after a save put the line breaks back
+      end
       return
     end
     if not inside then
       S.pin = false
     end
     hide(S)
+    if S.revealed and not typing() then
+      return -- the open paragraph is waiting for its page
+    end
   end
   S.reveal_timer:stop()
   local b = block_at(S, line, true)
@@ -509,7 +604,9 @@ local function window_options(S)
       S.saved[win] = { conceallevel = vim.wo[win].conceallevel, concealcursor = vim.wo[win].concealcursor }
     end
     vim.wo[win][0].conceallevel = 2
-    vim.wo[win][0].concealcursor = "nvc"
+    -- the joined paragraph is the cursor line: its markup must stay visible,
+    -- or the row widths the justification counts on would be wrong
+    vim.wo[win][0].concealcursor = S.flow and "" or "nvc"
   end
 end
 
@@ -560,6 +657,19 @@ local function apply(S, list, tick)
     if not used[key] then
       term.free(id)
       S.ids[key] = nil
+    end
+  end
+  if S.flow then
+    if S.revealed and typing() then
+      flow.justify(S)
+    else
+      -- typing is over and the page is ready: give the paragraph its line
+      -- breaks back under the image that was just placed
+      local owner = close_flow(S)
+      S.tick = vim.api.nvim_buf_get_changedtick(S.buf)
+      if owner and owner.marks then
+        place(S, owner)
+      end
     end
   end
   if not S.revealed then
@@ -661,6 +771,9 @@ function refresh(S)
       return
     end
     S.error = not ok and err or nil
+    if not ok and S.flow and not typing() then
+      hide(S, true)
+    end
     if ok and tick == vim.api.nvim_buf_get_changedtick(buf) then
       apply(S, list, tick)
     end
@@ -739,6 +852,7 @@ function M.enable(buf)
     cols = 0,
     timer = assert(vim.uv.new_timer()),
     reveal_timer = assert(vim.uv.new_timer()),
+    flow_timer = assert(vim.uv.new_timer()),
     running = false,
     again = false,
     saved = {},
@@ -746,6 +860,11 @@ function M.enable(buf)
   }
   state[buf] = S
   vim.b[buf].typeset_off = nil
+  if M.config.disable_autoformat then
+    S.formatting = { autoformat = vim.b[buf].autoformat, disable_autoformat = vim.b[buf].disable_autoformat }
+    vim.b[buf].autoformat = false -- LazyVim
+    vim.b[buf].disable_autoformat = true -- the usual conform.nvim switch
+  end
   others(buf, false)
 
   local function au(events, fn, opts)
@@ -756,7 +875,29 @@ function M.enable(buf)
   end
   au({ "TextChanged", "TextChangedI" }, function()
     S.touched = true
+    if S.flow then
+      flow.guard_undo(S)
+      flow.justify(S)
+    else
+      flow.guard_redo(S)
+    end
     schedule(S)
+  end)
+  -- the file on disk never holds a joined paragraph
+  au("BufWritePre", function()
+    S.writing = vim.uv.now()
+    close_flow(S)
+  end)
+  au("BufWritePost", function()
+    S.writing = nil
+    vim.schedule(function()
+      if state[buf] == S and S.revealed and typing() then
+        open_flow(S, S.revealed)
+      end
+    end)
+  end)
+  au({ "BufLeave", "BufUnload" }, function()
+    close_flow(S)
   end)
   au({ "InsertLeave", "BufWritePost" }, function()
     schedule(S, 20)
@@ -786,6 +927,7 @@ function M.enable(buf)
     if page_cols(S) ~= S.cols or not term.cell(M.config.cell).detected then
       schedule(S)
     end
+    flow.justify(S)
   end, { buffer = nil })
   au("WinScrolled", function()
     sync(S)
@@ -794,6 +936,7 @@ function M.enable(buf)
     schedule(S)
   end, { buffer = nil })
   au("VimLeavePre", function()
+    close_flow(S)
     term.free_all()
   end, { buffer = nil })
 
@@ -808,6 +951,11 @@ function M.enable(buf)
   vim.keymap.set("n", "<Up>", function()
     step("k")
   end, { buffer = buf, desc = "typeset: step over typeset blocks" })
+  for key, motion in pairs({ ["<Up>"] = "gk", ["<Down>"] = "gj" }) do
+    vim.keymap.set("i", key, function()
+      return S.flow and ("<C-o>" .. motion) or key
+    end, { buffer = buf, expr = true, replace_keycodes = true, desc = "typeset: by screen row in an open paragraph" })
+  end
   for key in pairs(block_keys) do
     vim.keymap.set("n", key, function()
       block_key(key)
@@ -835,10 +983,13 @@ function M.disable(buf)
     return
   end
   state[buf] = nil
+  close_flow(S)
   S.timer:stop()
   S.reveal_timer:stop()
+  S.flow_timer:stop()
   S.timer:close()
   S.reveal_timer:close()
+  S.flow_timer:close()
   pcall(vim.api.nvim_del_augroup_by_id, S.group)
   for _, id in pairs(S.ids) do
     term.free(id)
@@ -847,11 +998,17 @@ function M.disable(buf)
     return
   end
   vim.b[buf].typeset_off = true -- turned off by hand: do not open it as a page again on its own
+  if S.formatting then
+    vim.b[buf].autoformat = S.formatting.autoformat
+    vim.b[buf].disable_autoformat = S.formatting.disable_autoformat
+  end
   vim.api.nvim_buf_clear_namespace(buf, ns, 0, -1)
   vim.api.nvim_buf_clear_namespace(buf, ns_track, 0, -1)
   for _, key in ipairs({ "j", "k", "<Down>", "<Up>", "dd", "yy", "o", "O", "p", "P", M.config.open_key or "" }) do
     pcall(vim.keymap.del, "n", key, { buffer = buf })
   end
+  pcall(vim.keymap.del, "i", "<Up>", { buffer = buf })
+  pcall(vim.keymap.del, "i", "<Down>", { buffer = buf })
   for win, saved in pairs(S.saved) do
     if vim.api.nvim_win_is_valid(win) and vim.api.nvim_win_get_buf(win) == buf then
       vim.wo[win][0].conceallevel = saved.conceallevel
