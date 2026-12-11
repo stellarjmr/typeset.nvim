@@ -179,10 +179,14 @@ end
 local function body_font(cfg)
   local tf = terminal_font(cfg)
   local families = resolve(cfg.font or (tf and tf.families) or cfg.mono_font, cfg)
-  for _, extra in ipairs(resolve(cfg.fallback_font, cfg)) do
+  -- DejaVu Sans Mono is built into typst, so the list is never empty
+  for _, extra in ipairs(resolve(vim.list_extend(vim.deepcopy(cfg.fallback_font or {}), { "DejaVu Sans Mono" }), cfg)) do
     if not vim.tbl_contains(families, extra) then
       families[#families + 1] = extra
     end
+  end
+  if #families == 0 then
+    families = { "DejaVu Sans Mono" }
   end
   return fonts(families)
 end

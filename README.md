@@ -24,7 +24,11 @@ near the window are kept in the terminal.
 
 - Neovim 0.11 or newer (developed on 0.13)
 - A terminal with the kitty graphics protocol and Unicode placeholders (Ghostty, kitty)
-- [`pandoc`](https://pandoc.org) and [`typst`](https://typst.app) on `PATH`
+- [`pandoc`](https://pandoc.org) and [`typst`](https://typst.app) (0.12 or newer) on `PATH`
+
+Developed and tested on macOS with Ghostty. The terminal's font is read from
+Ghostty's configuration; in kitty, name it yourself with the `font` option,
+otherwise a built-in monospace font is used at the terminal's size.
 
 ## Install
 
@@ -101,6 +105,9 @@ require("typeset").setup({
   and `\graphicspath` are honoured.
 - Automatic page view only applies to real files in a supported terminal, not
   to hover windows, pickers, diffs, or sessions over SSH.
+- Running inside tmux is untested.
+- `render-markdown.nvim` and snacks.nvim's inline images are switched off for
+  a buffer while its page is shown; other in-buffer renderers are not.
 - Code blocks, HTML and front matter stay as terminal text.
 - Figures in formats Typst cannot read (eps, tiff) show a note instead.
 - Normal-mode commands other than the ones above act on the unseen first
