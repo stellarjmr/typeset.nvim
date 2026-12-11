@@ -1,0 +1,55 @@
+\documentclass[11pt]{article}
+\usepackage{amsmath,graphicx,booktabs}
+\newcommand{\eps}{\varepsilon}
+\newcommand{\dd}{\mathrm{d}}
+\title{Lennard-Jones potential}
+
+\begin{document}
+\maketitle
+
+\section{The model}
+The pair energy between two atoms separated by $r$ is given in
+Eq.~\eqref{eq:lj}, with well depth $\eps$ and size $\sigma$ \cite{jones1924}.
+
+\begin{equation}
+  V(r) = 4\eps \left[ \left(\frac{\sigma}{r}\right)^{12}
+       - \left(\frac{\sigma}{r}\right)^{6} \right]
+  \label{eq:lj}
+\end{equation}
+
+% a comment that stays as it is
+The force follows from the derivative:
+\begin{align}
+  F(r) &= -\frac{\dd V}{\dd r} \\[4pt]
+       &= \frac{24\eps}{r}\left[ 2\left(\frac{\sigma}{r}\right)^{12}
+          - \left(\frac{\sigma}{r}\right)^{6} \right]
+\end{align}
+
+\subsection{Parameters}
+
+\begin{table}[h]
+  \centering
+  \caption{Lennard-Jones parameters of the noble gases.}
+  \begin{tabular}{lrr}
+    \toprule
+    Element & $\eps$ (meV) & $\sigma$ (\AA) \\
+    \midrule
+    Ar & 10.34 & 3.405 \\
+    Kr & 14.22 & 3.650 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\begin{figure}[h]
+  \centering
+  \includegraphics[width=0.6\linewidth]{lj}
+  \caption{Two Lennard-Jones curves with different well depths.}
+  \label{fig:lj}
+\end{figure}
+
+\begin{itemize}
+  \item The $r^{-12}$ term stands in for Pauli repulsion.
+  \item The $r^{-6}$ term is the London dispersion attraction.
+\end{itemize}
+
+\end{document}
