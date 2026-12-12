@@ -184,7 +184,7 @@ end
 ---@param bg? string|integer
 ---@return string
 function M.hl(id, bg)
-  local name = "TypesetImg" .. id .. (bg and "Cur" or "")
+  local name = "TypesetImg" .. id .. (bg and ("_" .. tostring(bg):gsub("%W", "")) or "")
   vim.api.nvim_set_hl(0, name, { fg = id, sp = 1, bg = bg, nocombine = true })
   return name
 end

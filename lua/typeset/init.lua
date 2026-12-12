@@ -69,6 +69,7 @@ M.config = {
 ---@field flow? typeset.Flow the paragraph whose lines are joined for typing
 ---@field writing? integer when a save of the buffer started (ms), until it is written
 ---@field formatting? table the buffer's format-on-save switches before the page view turned them off
+---@field selected? table<typeset.Block, boolean> typeset blocks inside the visual selection
 ---@field ghosts? {lo: integer, hi: integer}[] undo states that hold a joined paragraph nobody is watching
 local state = {} ---@type table<integer, typeset.State>
 M._state = state -- for tests and debugging
@@ -208,11 +209,14 @@ local function place(S, b)
     return
   end
   local grid, hl = image(S, b)
-  if S.current == b then
-    -- the page is transparent, so a background marks the block the cursor is on
-    local ok, cl = pcall(vim.api.nvim_get_hl, 0, { name = "CursorLine", link = false })
-    if ok and cl and cl.bg then
-      hl = term.hl(S.ids[b.img.key], cl.bg)
+  -- The page is transparent, so a background shows through it: the visual
+  -- selection's on selected blocks, the cursor line's on the block the cursor is on.
+  local selected = S.selected ~= nil and S.selected[b] == true
+  local group = selected and "Visual" or (S.current == b and "CursorLine" or nil)
+  if group then
+    local ok, def = pcall(vim.api.nvim_get_hl, 0, { name = group, link = false })
+    if ok and def and def.bg then
+      hl = term.hl(S.ids[b.img.key], def.bg)
     end
   end
   local n, rows = e - s + 1, #grid
@@ -230,6 +234,7 @@ local function place(S, b)
       virt_text_pos = "overlay",
       virt_text_win_col = 0,
       hl_mode = "replace",
+      number_hl_group = selected and "Visual" or nil,
       undo_restore = false,
       invalidate = true,
     })
@@ -451,6 +456,128 @@ local function on_cursor(S)
       end
     end)
   )
+end
+
+-- visual mode -------------------------------------------------------------
+
+---@return boolean
+local function visual()
+  local mode = vim.api.nvim_get_mode().mode:sub(1, 1)
+  return mode == "v" or mode == "V" or mode == "\22"
+end
+
+--- The lines of the visual selection, widened so that every typeset block it
+--- touches is taken whole: a position inside an image means nothing.
+---@param S typeset.State
+---@return integer lo, integer hi, typeset.Block[] list the typeset blocks in it
+local function selection(S)
+  local a, c = vim.fn.line("v") - 1, vim.api.nvim_win_get_cursor(0)[1] - 1
+  local lo, hi = math.min(a, c), math.max(a, c)
+  local wlo, whi, list = lo, hi, {}
+  for _, b in ipairs(S.blocks) do
+    if b.img and b.marks then
+      local s, e = range(S, b)
+      if s and e >= lo and s <= hi then
+        list[#list + 1] = b
+        wlo, whi = math.min(wlo, s), math.max(whi, e)
+      end
+    end
+  end
+  return wlo, whi, list
+end
+
+--- Show which typeset blocks the visual selection covers.
+---@param S typeset.State
+local function update_selection(S)
+  local want = {}
+  if visual() and vim.api.nvim_get_current_buf() == S.buf then
+    local _, _, list = selection(S)
+    for _, b in ipairs(list) do
+      want[b] = true
+    end
+  end
+  local old = S.selected or {}
+  S.selected = want
+  for b in pairs(old) do
+    if not want[b] and b.marks then
+      place(S, b)
+    end
+  end
+  for b in pairs(want) do
+    if not old[b] and b.marks then
+      place(S, b)
+    end
+  end
+end
+
+--- The selected lines as they read on the page: typeset blocks as plain text
+--- (formulas spelled with Unicode, no markup), everything else as it is.
+---@param S typeset.State
+---@param lo integer
+---@param hi integer
+---@return string[]?
+local function plain_lines(S, lo, hi)
+  local all = vim.api.nvim_buf_get_lines(S.buf, 0, -1, false)
+  local list = blocks[S.kind](S.buf, all, "full")
+  if not list then
+    return
+  end
+  local texts, err = render.plain({ lines = all, blocks = list, format = M.config.formats[S.kind], cfg = M.config })
+  if not texts then
+    vim.notify("typeset: could not make plain text, copied the source instead (" .. tostring(err) .. ")", vim.log.levels.WARN)
+    return
+  end
+  local out, line = {}, lo
+  for i, b in ipairs(list) do
+    if b.e >= lo and b.s <= hi then
+      while line < b.s do
+        out[#out + 1] = all[line + 1]
+        line = line + 1
+      end
+      if b.render and texts[i] ~= "" then
+        vim.list_extend(out, vim.split(texts[i], "\n"))
+      elseif b.kind == "fenced_code_block" and b.e - b.s >= 2 then
+        for l = b.s + 1, b.e - 1 do -- the code without its fence
+          out[#out + 1] = all[l + 1]
+        end
+      else
+        for l = math.max(b.s, line), b.e do
+          out[#out + 1] = all[l + 1]
+        end
+      end
+      line = math.max(line, b.e + 1)
+    end
+  end
+  while line <= hi do
+    out[#out + 1] = all[line + 1]
+    line = line + 1
+  end
+  return out
+end
+
+--- y / Y / d in visual mode over typeset blocks.
+---@param what "plain"|"source"|"delete"
+local function visual_key(what)
+  local key = ({ plain = "y", source = "Y", delete = "d" })[what]
+  local reg = vim.v.register
+  local S = state[vim.api.nvim_get_current_buf()]
+  local lo, hi, list
+  if S then
+    lo, hi, list = selection(S)
+  end
+  if not S or #list == 0 then
+    -- nothing typeset in the selection: the ordinary command
+    return vim.api.nvim_feedkeys('"' .. reg .. key, "n", false)
+  end
+  vim.api.nvim_feedkeys(vim.keycode("<Esc>"), "nx", false)
+  if what == "delete" then
+    return vim.cmd(("%d,%ddelete %s"):format(lo + 1, hi + 1, reg ~= '"' and reg or ""))
+  end
+  local lines = what == "plain" and plain_lines(S, lo, hi) or nil
+  local plain = lines ~= nil
+  lines = lines or vim.api.nvim_buf_get_lines(S.buf, lo, hi + 1, false)
+  vim.fn.setreg(reg, lines, "V")
+  vim.api.nvim_echo({ { ("%d line%s copied as %s"):format(#lines, #lines == 1 and "" or "s", plain and "plain text" or "source") } }, false, {})
 end
 
 --- Normal mode: open the block under the cursor as source and keep it open
@@ -676,6 +803,8 @@ local function apply(S, list, tick)
     S.pin = false
     set_current(S, line and block_at(S, line, true) or nil)
   end
+  S.selected = nil
+  update_selection(S)
   sync(S)
 end
 
@@ -914,7 +1043,13 @@ function M.enable(buf)
   au({ "CursorMoved", "CursorMovedI" }, function()
     S.touched = true
     on_cursor(S)
+    update_selection(S)
   end)
+  au("ModeChanged", function()
+    if vim.api.nvim_get_current_buf() == buf then
+      update_selection(S)
+    end
+  end, { buffer = nil })
   au("BufWinEnter", function()
     window_options(S)
     schedule(S, 20)
@@ -940,17 +1075,16 @@ function M.enable(buf)
     term.free_all()
   end, { buffer = nil })
 
-  for _, key in ipairs({ "j", "k" }) do
-    vim.keymap.set("n", key, function()
-      step(key)
+  for key, motion in pairs({ j = "j", k = "k", ["<Down>"] = "j", ["<Up>"] = "k" }) do
+    vim.keymap.set({ "n", "x" }, key, function()
+      step(motion)
     end, { buffer = buf, desc = "typeset: step over typeset blocks" })
   end
-  vim.keymap.set("n", "<Down>", function()
-    step("j")
-  end, { buffer = buf, desc = "typeset: step over typeset blocks" })
-  vim.keymap.set("n", "<Up>", function()
-    step("k")
-  end, { buffer = buf, desc = "typeset: step over typeset blocks" })
+  for key, what in pairs({ y = "plain", Y = "source", d = "delete", x = "delete" }) do
+    vim.keymap.set("x", key, function()
+      visual_key(what)
+    end, { buffer = buf, desc = "typeset: " .. what .. " whole typeset blocks" })
+  end
   for key, motion in pairs({ ["<Up>"] = "gk", ["<Down>"] = "gj" }) do
     vim.keymap.set("i", key, function()
       return S.flow and ("<C-o>" .. motion) or key
@@ -1006,6 +1140,9 @@ function M.disable(buf)
   vim.api.nvim_buf_clear_namespace(buf, ns_track, 0, -1)
   for _, key in ipairs({ "j", "k", "<Down>", "<Up>", "dd", "yy", "o", "O", "p", "P", M.config.open_key or "" }) do
     pcall(vim.keymap.del, "n", key, { buffer = buf })
+  end
+  for _, key in ipairs({ "j", "k", "<Down>", "<Up>", "y", "Y", "d", "x" }) do
+    pcall(vim.keymap.del, "x", key, { buffer = buf })
   end
   pcall(vim.keymap.del, "i", "<Up>", { buffer = buf })
   pcall(vim.keymap.del, "i", "<Down>", { buffer = buf })

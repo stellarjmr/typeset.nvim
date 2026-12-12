@@ -451,6 +451,14 @@ end
 --- body; the filter turns them into page content.
 ---@param line string
 local function keep_in_body(line)
+  if line:find("\\ce", 1, true) then
+    -- mhchem: pandoc drops \ce{...} altogether. Write the formula as upright
+    -- math with its digits as subscripts, which is how it prints.
+    line = line:gsub("\\ce%s*(%b{})", function(arg)
+      local formula = arg:sub(2, -2):gsub("%->", "\\rightarrow "):gsub("([%a%)%]])(%d+)", "%1_{%2}")
+      return "\\ensuremath{\\mathrm{" .. formula .. "}}"
+    end)
+  end
   if not line:find("abstract", 1, true) and not line:find("maketitle", 1, true) then
     return line
   end
@@ -607,6 +615,37 @@ function M.run(job, cb)
       end)
     end)
   )
+end
+
+--- The plain text of every block, for copying. Runs pandoc and waits for it.
+---@param job {lines: string[], blocks: typeset.Block[], format: string, cfg: table}
+---@return string[]? texts one per block, nil when pandoc failed
+---@return string? err
+function M.plain(job)
+  local res = vim
+    .system({
+      job.cfg.pandoc,
+      "-f",
+      job.format,
+      "-t",
+      "plain",
+      "--wrap=none",
+      "--lua-filter",
+      root .. "/filters/plain.lua",
+    }, { stdin = with_separators(job.lines, job.blocks, job.format:match("^latex") ~= nil), text = true })
+    :wait(8000)
+  if res.code ~= 0 then
+    return nil, vim.trim(res.stderr or "")
+  end
+  local segs = split(res.stdout or "")
+  if #segs ~= #job.blocks + 1 then
+    return nil, "the document did not split into its blocks"
+  end
+  for i, seg in ipairs(segs) do
+    segs[i] = seg:gsub("^%s*\n", ""):gsub("%s+$", "")
+  end
+  segs[#segs] = nil
+  return segs
 end
 
 --- Drop cached pages that have not been used for a while.

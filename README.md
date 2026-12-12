@@ -75,6 +75,22 @@ In the page view, in normal mode:
 
 While a formula, table or figure is open, its typeset result is shown under the source.
 
+### Selecting and copying
+
+A position inside an image means nothing, so in visual mode (`v`, `V`) a
+typeset block is always taken whole. `j` / `k` extend the selection block by
+block, and the selected blocks are shown with the selection background.
+
+| Key (visual mode) | Effect |
+|:--|:--|
+| `y` | copy as plain text, the way it reads on the page: no markup, one line per paragraph, formulas spelled with Unicode (`V(r) = 4ε[(σ/r)¹² − (σ/r)⁶]`), citations as `[key]` |
+| `Y` | copy the source of the selected blocks |
+| `d`, `x` | delete the selected blocks |
+
+A selection with no typeset block in it (inside an open block, or in a code
+block) behaves as usual. In normal mode `yy` copies a block's source, so that
+`p` can put it elsewhere in the document.
+
 ### Typing in a paragraph
 
 A paragraph opened for typing keeps the look of the page: its source runs
@@ -139,6 +155,8 @@ require("typeset").setup({
 - Figures in formats Typst cannot read (eps, tiff) show a note instead.
 - Normal-mode commands other than the ones above act on the unseen first
   source line of a typeset block; open the block first.
+- Plain-text formulas are a best effort: common commands become Unicode,
+  anything unknown is left as its name.
 
 ## License
 
